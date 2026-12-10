@@ -2,78 +2,66 @@
 
 Este proyecto mira un clip corto y responde si hay algo en la mano, sin cajas ni clases de objeto. YOLO-pose solo localiza a la persona y las palmas. SAM 3 segmenta lo que hay delante de la palma. La fiabilidad sale del contacto, del tamaño y de que la máscara se mueva con la mano.
 
-No sustituye al servicio legado de `old_version/`. Si la pose o SAM 3 fallan, la salida es `fiable: false` y no se inventa un objeto.
+También empaqueta el servicio gRPC **`kanvis-segmentation`** según `KANVIS_SEGMENTATION_SERVICE_SPEC.md`: C2/C3 llaman por gRPC; el servicio lee el chunk desde MinIO (o un layout local) y devuelve `tracking_json` + `roi_fp_review_json`.
 
-El diseño por fases está en `Implementation_phases.MD`. El plan anterior, más amplio, está en `KANVIS_MOT_IMPLEMENTATION_PLAN.md`.
+Si la pose o SAM 3 fallan, la salida es `fiable: false` / `status=error` y no se inventa un objeto.
 
 ## Estructura
 
 ```text
 ROI_Segmentation-/
-  README.md                 este documento
-  requirements.txt          núcleo y tests
-  requirements-gpu.txt      YOLO y la nota de instalación de SAM 3
+  README.md
+  requirements.txt                 núcleo y tests
+  requirements-gpu.txt             Ultralytics (+ nota SAM 3)
+  requirements-service.txt         gRPC, MinIO, métricas
   pyproject.toml
-  main.py                   línea de comandos
-  pose.py, yolo_pose.py     fase 1, persona y manos
+  main.py                          CLI del detector
+  pose.py, yolo_pose.py, ancla_npy.py
   prompts.py, segmentador.py
-                            fase 2, SAM 3
-  filtros.py                fase 3
-  tracker.py                fase 4
-  decision.py               fase 5
-  alarma.py                 fase 6
-  pipeline.py               fases 0 a 7 juntas
-  cache.py, config.py, tipos.py
-  tests/                    pruebas sin GPU
-  videos/                   clips de trabajo (no se suben a git)
-  salidas/                  agarre.json de cada ejecución
-  cache/                    pose y máscaras para repetir sin GPU
-  .venv/                    entorno del proyecto
-  old_version/              servicio anterior y pesos locales
+  filtros.py, tracker.py, decision.py, alarma.py
+  pipeline.py, cache.py, config.py, tipos.py, memoria.py
+  kanvis_segmentation/             servidor gRPC (contrato Kanvis)
+  proto/, kanvis/                  proto y stubs
+  tools/                           clientes de humo / offline
+  scripts/                         build, deploy, smoke
+  Dockerfile, docker-compose.segmentation.yml
+  fixtures/                        sesión mínima para offline
+  tests/                           pruebas sin GPU
+  pesos/                           pesos YOLO en runtime (no van en la imagen)
+  cache/                           caché local de pose/máscaras
 ```
 
-`videos/`, `salidas/`, `cache/`, `.venv/` y `old_version/` no forman parte del código.
-
-## Módulos
+## Módulos del detector
 
 | Módulo | Fase | Qué hace |
 |---|---|---|
 | `cache.py` | 0 | Guarda y recupera pose y máscaras |
-| `pose.py`, `yolo_pose.py` | 1 | Una persona, palmas, mano abierta, huecos cortos |
+| `pose.py`, `yolo_pose.py`, `ancla_npy.py` | 1 | Persona, palmas, ancla C1 |
 | `prompts.py`, `segmentador.py` | 2 | Prompt geométrico y SAM 3 |
 | `filtros.py` | 3 | Tira piel, antebrazo, ropa y máscaras enormes |
 | `tracker.py` | 4 | Sigue el objeto anónimo con la palma |
 | `decision.py` | 5 | `sujeta`, `vacia` o `no_fiable` |
-| `alarma.py` | 6 | `sostener`, `retirar` o `sin_cambio`, sin nombrar el objeto |
-| `pipeline.py`, `main.py` | 7 | Orquestación y línea de comandos |
+| `alarma.py` | 6 | `sostener`, `retirar` o `sin_cambio` |
+| `pipeline.py`, `main.py` | 7 | Orquestación y CLI |
 
-`config.py` tiene los umbrales. `tipos.py` tiene los datos que pasan de una fase a la siguiente.
+`config.py` tiene los umbrales. `tipos.py` tiene los datos entre fases.
 
 ### Umbrales contra falsos positivos
 
 | Parámetro | Valor | Efecto |
 |---|---|---|
-| `conf_muneca_min` | 0.15 | Una muñeca de YOLO-pose por debajo no se dibuja, no guía a SAM 3 y no cuenta como mano. Se mira la confianza cruda, antes de suavizar o interpolar |
-| `conf_codo_min` | 0.15 | Igual para el codo del mismo brazo. Sin codo fiable, la dirección de la palma es una conjetura |
-| `conf_objeto_min` | 0.25 | Una máscara solo es candidata si su confianza de detección es estrictamente mayor |
-| `n_confirm` | 1 | Hits mínimos del tracker para confirmar un objeto |
-| `oculto_max_hueco` | 120 | Frames máximos entre la última vista real del objeto y el último frame con sujeto para `hidden_on_body` |
+| `conf_muneca_min` | 0.15 | Muñeca YOLO por debajo: no guía a SAM 3 |
+| `conf_codo_min` | 0.15 | Igual para el codo |
+| `conf_objeto_min` | 0.25 | Máscara candidata solo si la confianza es estrictamente mayor |
+| `n_confirm` | 1 | Hits mínimos del tracker |
+| `oculto_max_hueco` | 120 | Hueco máximo para `hidden_on_body` |
+| `ancla_muneca_max_px` | 140 | Radio del ancla C1 (muñecas 4/5) |
 
-La confianza de detección es la probabilidad de presencia que el tracker de SAM 3 da en cada fotograma, con la sigmoide aplicada. Con prompts de puntos, `out_probs` vale siempre 1,0, así que no sirve. En el fotograma del prompt el tracker también vale 1,0 por construcción, y ahí se usa la mediana del resto de fotogramas de ese objeto. Sale en `objects[].detection_confidence` y en cada punto de `timeline`.
+Se cambian con `--config` (YAML plano).
 
-Los tres valores se cambian con `--config`, en un YAML plano:
+## Entorno local (CLI)
 
-```yaml
-conf_muneca_min: 0.15
-conf_codo_min: 0.15
-conf_objeto_min: 0.25
-```
-
-Con `0.0` en los tres se vuelve al comportamiento más permisivo. Una caché antigua no guarda la confianza de la máscara, de modo que `--desde-cache` sobre ella no da objetos salvo con `conf_objeto_min: 0.0`.
-
-## Entorno
-
-Hace falta Python 3.12. Desde la raíz del repositorio:
+Python 3.12:
 
 ```bash
 python3.12 -m venv .venv
@@ -82,112 +70,143 @@ pip install -r requirements.txt
 pip install -e .
 ```
 
-Para procesar imágenes de verdad también hacen falta los pesos de pose, Ultralytics y SAM 3:
+Inferencia con GPU:
 
 ```bash
 pip install -r requirements-gpu.txt
+pip install -r requirements-service.txt
 pip install torch --index-url https://download.pytorch.org/whl/cu128
 pip install "git+https://github.com/facebookresearch/sam3.git@2345a4ad109ac29c569da749c91d84f10dc08c40"
 ```
 
-El checkpoint de SAM 3 está restringido en Hugging Face. Hay que aceptar la licencia del modelo e iniciar sesión con `hf auth login`.
+El checkpoint de SAM 3 está restringido en Hugging Face: aceptar la licencia y autenticarse (`hf auth login` o `HF_TOKEN`).
 
-Los pesos de YOLO-pose que ya usa este equipo están en `old_version/pesos/yolo26n-pose.pt`. Otra ruta se indica con `ZEROSHOT_POSE_WEIGHTS`.
+Pesos YOLO-pose: archivo `yolo26n-pose.pt`. Ruta por variable:
 
-## Uso
+```bash
+export ZEROSHOT_POSE_WEIGHTS=/ruta/a/yolo26n-pose.pt
+```
 
-Los fotogramas van sueltos en la carpeta, en `.jpg`, `.jpeg` o `.png`, y se leen por orden de nombre.
+## Uso del CLI
+
+Fotogramas en `.jpg` / `.jpeg` / `.png`, ordenados por nombre. Sustituye las rutas por las tuyas:
 
 ```bash
 source .venv/bin/activate
 python main.py \
-  --frames videos/a_clip_r35_frames_chunk_002 \
-  --salida salidas/zs \
+  --frames /ruta/al/clip_frames \
+  --salida /ruta/a/la/salida \
   --volcar-cache cache \
-  --clip-id a_clip_r35_frames_chunk_002 \
+  --clip-id mi_clip \
   --dispositivo cuda
 ```
 
-Con un vídeo:
+Vídeo:
 
 ```bash
-python main.py --video videos/clip.mp4 --salida salidas/zs --dispositivo cuda
+python main.py --video /ruta/al/clip.mp4 --salida /ruta/a/la/salida --dispositivo cuda
 ```
 
-Cada clip se escribe siempre en su subcarpeta de `--salida`, con el nombre de la carpeta de fotogramas, el del vídeo sin extensión o el de `--clip-id`. El ejemplo anterior deja todo en `salidas/zs/a_clip_r35_frames_chunk_002/`.
+Cada clip se escribe en una subcarpeta de `--salida` (nombre de la carpeta de frames, del vídeo o de `--clip-id`).
 
-Varias carpetas de fotogramas, o varios vídeos, dentro de un mismo directorio:
+Lote:
 
 ```bash
-python main.py --carpeta-frames videos --salida salidas/lote --dispositivo cuda --summary
-python main.py --videos videos --salida salidas/lote --dispositivo cuda --summary
-python main.py --process-all videos --salida salidas/lote --dispositivo cuda --summary --to-report
+python main.py --carpeta-frames /ruta/a/clips --salida /ruta/a/la/salida --dispositivo cuda --summary
+python main.py --videos /ruta/a/clips --salida /ruta/a/la/salida --dispositivo cuda --summary
+python main.py --process-all /ruta/a/clips --salida /ruta/a/la/salida --dispositivo cuda --summary --to-report
 ```
 
-`--process-all` procesa, en ese directorio, tanto los vídeos sueltos como las subcarpetas de fotogramas. `--folder_frames_and_clips` hace lo mismo (vídeos + subcarpetas de frames en una sola carpeta).
+### Ancla multi-persona (`poses_full.npy`)
 
-### Varias personas: ancla desde `poses_full.npy`
-
-En clips con más de una persona, YOLO detecta a todas y se les asigna un **`track_id` estable** (IoU + apariencia; en un merge YOLO las pistas costeán sin absorber un ID en otro). Con `--ancla-persona_auto_npy` el sujeto se siembra con las muñecas C1 de `poses_full.npy` (keypoints **4** y **5**, ≤ `--ancla-distancia`) y el ancla **bloquea ese `track_id`**: el overlay solo pinta a esa persona; las demás conservan ID interno para el matching en cruces. Si C1 llega tarde, la semilla se propaga hacia el frame 0. Sin ruta, busca `poses_full.npy` (o `poses_compat.npy` / `poses.npy`) en la carpeta de fotogramas.
+Con `--ancla-persona_auto_npy` se siembra el sujeto con las muñecas C1 (keypoints **4** y **5**, ≤ `--ancla-distancia`, por defecto **140**). Sin ruta, busca `poses_full.npy` (o `poses_compat.npy` / `poses.npy`) junto a los frames. Si hay `frames_meta.json` con `source_index`, indexa el NPY; si no, remuestrea.
 
 ```bash
 python main.py \
-  --frames videos/multi_004_chunk_001 \
-  --salida salidas/multi_ancla \
+  --frames /ruta/al/clip_frames \
+  --salida /ruta/a/la/salida \
   --ancla-persona_auto_npy \
   --ancla-distancia 140 \
   --dispositivo cuda \
   --summary
 ```
 
-Varias carpetas `multi*` de golpe (`--carpeta-frames` recorre **todas** las subcarpetas con fotogramas; en cada una carga su propio `poses_full.npy`):
+`--summary` escribe `summary.json` (etiquetas en inglés). `--to-report` escribe `files_processed.txt` (`nombre;alarm_reason`).
+
+Desde caché (sin GPU):
 
 ```bash
-python main.py \
-  --carpeta-frames videos \
-  --salida salidas/multi_lote \
-  --ancla-persona_auto_npy \
-  --ancla-distancia 140 \
-  --dispositivo cuda \
-  --summary --to-report
+python main.py --desde-cache --cache cache --clip-id mi_clip --salida /ruta/a/la/salida
 ```
 
-Al arrancar imprime `Procesando N clips con --ancla-persona_auto_npy …`. Si usas `--frames videos` y `videos/` no tiene jpg/png sueltos pero sí subcarpetas (`multi_*`), se comporta igual que `--carpeta-frames`.
+## Servicio Docker (`kanvis-segmentation`)
 
-Si hay `frames_meta.json` con `source_index`, esa fila indexa el NPY (JPEG a 3 fps sobre pose a 12 fps). Si no, se remuestrea de forma uniforme. Las coordenadas normalizadas [0, 1] se pasan a píxeles con el tamaño del fotograma.
+Contrato Kanvis: gRPC **50100**, métricas Prometheus **9109**, imagen `kanvis-segmentation:gpu`. Pesos y token **fuera** de la imagen.
 
-`--summary` añade `summary.json`. Las etiquetas van en inglés: `reliable`, `hands` (`left` y `right`), `had_object`, `present_at_end`, `alarm` y `alarm_reason`, sin el detalle de cada fotograma. Con varios clips, `salidas/lote/summary.json` los junta.
+### Variables
 
-`--to-report` escribe `files_processed.txt` en el directorio de salida, separado por `;`:
+| Variable | Uso |
+|---|---|
+| `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` | Checkpoint SAM 3 (Hugging Face) |
+| `YOLO_WEIGHTS` | Ruta en el host a `yolo26n-pose.pt` (montada en `/weights/…`) |
+| `KANVIS_SEGMENTATION_LISTEN` | Default `0.0.0.0:50100` |
+| `KANVIS_SEGMENTATION_METRICS_PORT` | Default `9109` |
+| `SEGMENTATION_S3_ENDPOINT_URL` | MinIO (`http://…:9000`) |
+| `SEGMENTATION_S3_ACCESS_KEY_ID` / `SEGMENTATION_S3_SECRET_ACCESS_KEY` | Credenciales MinIO |
+| `SEGMENTATION_SAM3_WRIST_MATCH_MAX_PX` | Default `140` |
+| `SEGMENTATION_WORK_DIR` | Scratch (`/tmp/kanvis-segmentation`) |
 
-```text
-video_name;alarm_reason
-toma.mp4;hidden_on_body
-carpeta_de_frames;empty_hand
-```
-
-`video_name` es el archivo de vídeo o el nombre de la carpeta de fotogramas. `alarm_reason` es el motivo de la alarma.
-
-El JSON completo queda en `agarre.json` y cada fotograma anotado en `frames/`, con el mismo nombre que el de entrada. Los campos van en inglés, igual que en `summary.json`.
-
-Para repetir filtros y seguimiento sin volver a llamar a la GPU:
+### Construir y desplegar
 
 ```bash
-python main.py --desde-cache --cache cache --clip-id a_clip_r35_frames_chunk_002 --salida salidas/replay
+export HF_TOKEN=hf_...
+export YOLO_WEIGHTS=/ruta/a/yolo26n-pose.pt
+
+./scripts/build.sh
+./scripts/deploy.sh
 ```
+
+Equivalente:
+
+```bash
+docker build --target gpu -t kanvis-segmentation:gpu .
+docker compose -f docker-compose.segmentation.yml up -d
+```
+
+El contenedor arranca con `python3 -m kanvis_segmentation.server`.
+
+### Humo
+
+```bash
+# HealthCheck
+TARGET=localhost:50100 FORCE_RPC=1 DRY_RUN=0 ./scripts/smoke_grpc.sh
+
+# ApplySegmentation contra MinIO (DRY_RUN=1 no escribe)
+export SOURCE_REF='s3://kanvis-chunks/sessions/{retail}/{store}/{camera}/{session}/'
+export POSE_REF="${SOURCE_REF}chunk_001/poses_full.npy"
+TARGET=localhost:50100 DRY_RUN=1 ./scripts/smoke_minio.sh
+
+# Offline: layout Kanvis session/chunk_*/frames (+ poses_full.npy)
+export SESSION_ROOT=/ruta/a/session_001
+DRY_RUN=0 ./scripts/run_local_offline.sh
+# Con la imagen:
+# YOLO_WEIGHTS=/ruta/a/yolo26n-pose.pt USE_DOCKER=1 DRY_RUN=0 ./scripts/run_local_offline.sh
+```
+
+`fixtures/session_001` es un layout mínimo de ejemplo para el camino offline.
 
 ## Pruebas
 
-No usan GPU ni vídeos:
+Sin GPU:
 
 ```bash
 pytest
 ```
 
-## Alarma
+## Alarma (CLI)
 
 | `alarma` | Cuándo |
 |---|---|
-| `sostener` | Hubo un objeto fiable y el track acaba pegado al cuerpo con las palmas vacías **y el sujeto sigue en escena** |
-| `retirar` | Mano vacía; objeto sigue en mano; se separa del cuerpo; o la persona **sale de escena** con el objeto (`sale_de_escena` / `exits_frame`) |
-| `sin_cambio` | La pose o SAM 3 no fueron fiables. El aviso previo no se toca |
+| `sostener` | Objeto fiable oculto junto al cuerpo (`hidden_on_body`) |
+| `retirar` | Mano vacía, sigue en mano, separado, o sale de escena |
+| `sin_cambio` | Pose/SAM no fiables; no se toca el aviso previo |

@@ -23,12 +23,14 @@ zeroshot-mano = "main:main"
 [tool.setuptools]
 py-modules = [
     "alarma",
+    "ancla_npy",
     "cache",
     "config",
     "decision",
     "dibujo",
     "filtros",
     "main",
+    "memoria",
     "pipeline",
     "pose",
     "prompts",
@@ -36,6 +38,12 @@ py-modules = [
     "tipos",
     "tracker",
     "yolo_pose",
+]
+packages = [
+    "kanvis",
+    "kanvis.segmentation",
+    "kanvis.segmentation.v1",
+    "kanvis_segmentation",
 ]
 
 [tool.pytest.ini_options]
