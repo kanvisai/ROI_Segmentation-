@@ -3,6 +3,7 @@
 videos
 videos*
 salidas
+old_version
 __pycache__
 *.pyc
 .pytest_cache

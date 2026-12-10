@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zeroshot-mano"
+version = "0.1.0"
+description = "Detección zero-shot de lo que hay en la mano"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "opencv-python",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+inferencia = ["ultralytics"]
+
+[project.scripts]
+zeroshot-mano = "main:main"
+
+[tool.setuptools]
+py-modules = [
+    "alarma",
+    "cache",
+    "config",
+    "decision",
+    "dibujo",
+    "filtros",
+    "main",
+    "pipeline",
+    "pose",
+    "prompts",
+    "segmentador",
+    "tipos",
+    "tracker",
+    "yolo_pose",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

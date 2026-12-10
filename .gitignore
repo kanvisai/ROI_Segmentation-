@@ -1,16 +1,20 @@
 # Vídeos privados: no deben subirse al repositorio.
 videos/
+fixtures*/
+hand_object_zeroshot*/
 videos*/
 fp_agosto/
-
+salidas*/
+salidas/
 # Antiguo proyecto: no deben subirse al repositorio.
 antiguo_proyecto/
-
+old_version/
 # Entorno virtual local.
 .venv/
 
-# Resultados de inferencia (vídeo anotado y JSON).
+# Resultados de inferencia (vídeo anotado y JSON) y caché de observaciones.
 salidas/
+cache/
 
 # Cachés de Python y herramientas.
 __pycache__/
@@ -20,6 +24,11 @@ __pycache__/
 htmlcov/
 *.egg-info/
 .ruff_cache/
+*.pyc
+.cache/
+*.pt
+*.pth
+*.onnx
 
 # Checkpoints descargados dentro del proyecto.
 checkpoints/

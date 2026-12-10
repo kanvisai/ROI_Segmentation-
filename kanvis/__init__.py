@@ -1,1 +1,0 @@
-"""Kanvis proto package."""
