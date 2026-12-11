@@ -10,6 +10,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from time import perf_counter
 
 # Antes de que PyTorch reserve la GPU. Evita que el caché quede fragmentado
 # entre un vídeo y el siguiente.
@@ -94,10 +95,66 @@ def construir_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--to-report",
         action="store_true",
-        help="Escribe files_processed.txt con el nombre y el motivo de la alarma",
+        help=(
+            "Añade cada clip a files_processed.txt al terminar (append); "
+            "un relanzamiento salta los que ya estén en el fichero"
+        ),
+    )
+    parser.add_argument(
+        "--with_risk_action",
+        nargs="?",
+        const=4,
+        default=None,
+        type=int,
+        metavar="N",
+        help=(
+            "Activa el forzado: si hand_risk_action es true y alarm_reason no "
+            "es hidden_on_body, fuerza hidden_on_body. N = frames con la mano "
+            "quieta en la misma zona (default 4 si se omite el entero)"
+        ),
     )
     parser.add_argument("--manifiesto", type=Path, help="Escribe un manifiesto vacío de ejemplo y sale")
     return parser
+
+
+def aplicar_with_risk_action(
+    resultado: dict,
+    hoi_predicciones: dict | None = None,
+) -> dict:
+    """Con el flag: riesgo true + HOI → oculto_en_cuerpo si aún no lo era.
+
+    Condiciones a la vez (además de hand_risk_action=true):
+    hubo objeto en la mano, el objeto deja de verse después, y no se pisa
+    exits_frame / inside_container. Ver hoi_detr.py (HOI-DETR).
+    """
+    from hoi_detr import cumple_condiciones_hoi
+
+    risk = resultado.get("risk_action") or {}
+    if str(risk.get("hand_risk_action") or "false") != "true":
+        return resultado
+    if resultado.get("motivo_alarma") == "oculto_en_cuerpo":
+        return resultado
+    if not cumple_condiciones_hoi(resultado, hoi_predicciones):
+        return resultado
+    salida = dict(resultado)
+    salida["motivo_alarma"] = "oculto_en_cuerpo"
+    salida["alarma"] = "sostener"
+    return salida
+
+
+def anotar_tiempos_inferencia(
+    resultado: dict,
+    segundos: float,
+    n_frames: int | None = None,
+) -> dict:
+    """Añade tiempo total y medio por frame al resultado / summary."""
+    salida = dict(resultado)
+    n = n_frames if n_frames is not None else len(resultado.get("por_frame") or [])
+    total = round(max(0.0, float(segundos)), 4)
+    salida["inference_total_s"] = total
+    salida["inference_mean_per_frame_s"] = round(total / n, 6) if n > 0 else None
+    salida["inference_n_frames"] = int(n)
+    return salida
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -111,6 +168,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     cfg = cargar_config(str(args.config) if args.config else None)
+    if args.with_risk_action is not None:
+        cfg.risk_action_n_frames = max(1, int(args.with_risk_action))
     args.salida.mkdir(parents=True, exist_ok=True)
     cache_dir = _directorio_cache(args)
     trabajos = _trabajos(args)
@@ -118,20 +177,37 @@ def main(argv: list[str] | None = None) -> int:
         if cache_dir is None:
             print("Hace falta --cache o --volcar-cache CARPETA junto a --desde-cache", file=sys.stderr)
             return 2
+        informe_ruta = args.salida / "files_processed.txt"
+        if args.to_report and args.clip_id in leer_nombres_informe(informe_ruta):
+            print(f"{args.clip_id}: ya en {informe_ruta.name}, se salta")
+            return 0
+        t0 = perf_counter()
         resultado = desde_cache(cache_dir, args.clip_id, cfg)
+        resultado = anotar_tiempos_inferencia(resultado, perf_counter() - t0)
+        if args.with_risk_action is not None:
+            resultado = aplicar_with_risk_action(resultado)
         salida = args.salida / args.clip_id
         salida.mkdir(parents=True, exist_ok=True)
         resumen = _guardar_clip(salida, args.clip_id, resultado, args.summary, imprimir_ruta=True)
         if args.to_report:
-            escribir_informe(args.salida / "files_processed.txt", [(args.clip_id, resumen.get("motivo_alarma"))])
+            anadir_linea_informe(informe_ruta, args.clip_id, resumen.get("motivo_alarma"))
         return 0
 
     if not trabajos:
         print("No hay clips que procesar en la carpeta indicada", file=sys.stderr)
         return 2
 
+    informe_ruta = args.salida / "files_processed.txt"
+    ya = leer_nombres_informe(informe_ruta) if args.to_report else set()
+    if args.to_report and ya:
+        antes = len(trabajos)
+        trabajos = [t for t in trabajos if t[3] not in ya]
+        print(f"Omitidos {antes - len(trabajos)} clips ya en {informe_ruta.name}; quedan {len(trabajos)}")
+        if not trabajos:
+            print("No hay clips nuevos que procesar", file=sys.stderr)
+            return 0
+
     resumenes = []
-    informe = []
     varios = (
         len(trabajos) > 1
         or args.carpeta_frames
@@ -162,15 +238,16 @@ def main(argv: list[str] | None = None) -> int:
             )
         finally:
             liberar_cuda()
+        if args.with_risk_action is not None:
+            resultado = aplicar_with_risk_action(resultado)
         resumen = _guardar_clip(salida, clip_id, resultado, args.summary, imprimir_ruta=not varios)
         resumenes.append(resumen)
-        informe.append((nombre, resumen.get("motivo_alarma")))
+        if args.to_report:
+            anadir_linea_informe(informe_ruta, nombre, resumen.get("motivo_alarma"))
     if args.summary and varios:
         _escribir_resumen(args.salida / "summary.json", resumenes)
         fiables = sum(1 for item in resumenes if item["fiable"])
         print(f"{args.salida / 'summary.json'}  clips={len(resumenes)}  fiables={fiables}")
-    if args.to_report:
-        escribir_informe(args.salida / "files_processed.txt", informe)
     return 0
 
 
@@ -207,8 +284,35 @@ def entradas_process_all(directorio: Path) -> list[tuple[str, Path | None, Path 
     return entradas
 
 
+def leer_nombres_informe(ruta: Path) -> set[str]:
+    """Nombres ya listados en files_processed.txt (columna video_name)."""
+    if not ruta.is_file():
+        return set()
+    nombres: set[str] = set()
+    for linea in ruta.read_text(encoding="utf-8").splitlines():
+        linea = linea.strip()
+        if not linea or linea.startswith("video_name;"):
+            continue
+        nombres.add(linea.split(";", 1)[0])
+    return nombres
+
+
+def anadir_linea_informe(ruta: Path, nombre: str, motivo: str | None) -> None:
+    """Append de una línea `nombre;alarm_reason` con flush; no borra el fichero."""
+    from pipeline import traducir
+
+    motivo_en = "" if motivo is None else traducir(motivo, "motivo_alarma")
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    nuevo = not ruta.is_file() or ruta.stat().st_size == 0
+    with ruta.open("a", encoding="utf-8") as fh:
+        if nuevo:
+            fh.write("video_name;alarm_reason\n")
+        fh.write(f"{nombre};{motivo_en}\n")
+        fh.flush()
+
+
 def escribir_informe(ruta: Path, filas: list[tuple[str, str | None]]) -> None:
-    """video_name;alarm_reason, con el motivo ya traducido al inglés."""
+    """Compat: escribe el informe completo (tests / uso puntual)."""
     from pipeline import traducir
 
     lineas = ["video_name;alarm_reason"]
@@ -240,6 +344,10 @@ def resumir(resultado: dict, clip_id: str) -> dict:
         "hubo_objeto": resultado.get("hubo_objeto"),
         "sigue_al_final": resultado.get("sigue_al_final"),
         "manos": resultado.get("manos"),
+        "risk_action": resultado.get("risk_action") or {"hand_risk_action": "false"},
+        "inference_total_s": resultado.get("inference_total_s"),
+        "inference_mean_per_frame_s": resultado.get("inference_mean_per_frame_s"),
+        "inference_n_frames": resultado.get("inference_n_frames"),
         "objetos": objetos,
     }
 
@@ -298,12 +406,15 @@ def _procesar_clip(
 ) -> dict:
     from pipeline import _fallo
 
+    t0 = perf_counter()
+    n_frames = 0
     try:
         frames, video_leido, nombres = _cargar(video, frames_dir)
+        n_frames = len(frames)
         ruta_poses = resolver_ruta_poses(ancla_npy, frames_dir=frames_dir, video=video)
         if ancla_npy and ruta_poses is None:
             print(f"{clip_id}: sin poses_full.npy → una persona (sin ancla)")
-        return procesar_seguro(
+        resultado = procesar_seguro(
             frames=frames,
             cfg=cfg,
             video=video_leido,
@@ -317,11 +428,12 @@ def _procesar_clip(
             segmentador=segmentador,
             liberar_al_final=liberar_al_final,
         )
+        return anotar_tiempos_inferencia(resultado, perf_counter() - t0, n_frames)
     except SystemExit as exc:
         mensaje = exc.code if isinstance(exc.code, str) else "no se pudo leer el clip"
-        return _fallo(cfg, mensaje)
+        return anotar_tiempos_inferencia(_fallo(cfg, mensaje), perf_counter() - t0, n_frames)
     except Exception as exc:
-        return _fallo(cfg, str(exc))
+        return anotar_tiempos_inferencia(_fallo(cfg, str(exc)), perf_counter() - t0, n_frames)
 
 
 def _guardar_clip(salida: Path, clip_id: str, resultado: dict, summary: bool, imprimir_ruta: bool) -> dict:

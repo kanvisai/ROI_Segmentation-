@@ -49,7 +49,17 @@ def procesar(
     decision = decidir(poses, pistas, segmentacion_ok)
     forma = _forma_frame(imagenes, mascaras)
     alarma = leer_alarma(poses, pistas, decision, cfg, forma_frame=forma)
-    return _resultado(cfg, decision, alarma, pistas, segmentacion_ok, None)
+    from risk_action import evaluar_risk_action
+
+    return _resultado(
+        cfg,
+        decision,
+        alarma,
+        pistas,
+        segmentacion_ok,
+        None,
+        risk_action=evaluar_risk_action(poses, cfg),
+    )
 
 
 def procesar_frames(
@@ -111,7 +121,17 @@ def procesar_frames(
             decision = decidir(poses, [], False)
             alarma = leer_alarma(poses, [], decision, cfg)
             _fotogramas(salida, frames, poses, nombres=nombres, decision=decision)
-            return _resultado(cfg, decision, alarma, [], False, f"sam3: {exc}")
+            from risk_action import evaluar_risk_action
+
+            return _resultado(
+                cfg,
+                decision,
+                alarma,
+                [],
+                False,
+                f"sam3: {exc}",
+                risk_action=evaluar_risk_action(poses, cfg),
+            )
         if cache_dir:
             guardar_cache(cache_dir, clip_id, personas, tiempos, mascaras, cfg, ok)
         resultado = procesar(personas, tiempos, mascaras, cfg, frames, segmentacion_ok=ok)
@@ -289,6 +309,7 @@ _VALORES = {
     "sin_cambio": "unchanged",
     "oculto_en_cuerpo": "hidden_on_body",
     "sale_de_escena": "exits_frame",
+    "en_contenedor": "inside_container",
     "mano_vacia": "empty_hand",
     "sigue_en_mano": "still_in_hand",
     "separado_visible": "separated_and_visible",
@@ -323,7 +344,15 @@ def a_json(resultado: dict) -> str:
     return json.dumps(traducir(resultado), ensure_ascii=True, indent=2)
 
 
-def _resultado(cfg, decision, alarma, pistas: list[Pista], ok: bool, error: str | None) -> dict:
+def _resultado(
+    cfg,
+    decision,
+    alarma,
+    pistas: list[Pista],
+    ok: bool,
+    error: str | None,
+    risk_action: dict | None = None,
+) -> dict:
     return {
         "version": VERSION,
         "fiable": bool(ok) and error is None and not any(
@@ -336,6 +365,7 @@ def _resultado(cfg, decision, alarma, pistas: list[Pista], ok: bool, error: str 
         "sigue_al_final": decision["sigue_al_final"],
         "alarma": alarma["alarma"],
         "motivo_alarma": alarma["motivo"],
+        "risk_action": risk_action or {"hand_risk_action": "false"},
         "objetos": [_objeto(pista) for pista in pistas if pista.estado == "confirmada"],
         "por_frame": decision["por_frame"],
     }
@@ -393,6 +423,7 @@ def _fallo(cfg: Config, mensaje: str) -> dict:
         "sigue_al_final": False,
         "alarma": "sin_cambio",
         "motivo_alarma": "no_fiable",
+        "risk_action": {"hand_risk_action": "false"},
         "objetos": [],
         "por_frame": [],
     }

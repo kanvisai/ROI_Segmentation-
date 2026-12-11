@@ -63,11 +63,10 @@ COPY kanvis /app/kanvis
 COPY kanvis_segmentation /app/kanvis_segmentation
 COPY tools /app/tools
 COPY scripts /app/scripts
-COPY fixtures /app/fixtures
 COPY identifiers.yaml identificadores.yaml /app/
 COPY alarma.py ancla_npy.py cache.py config.py decision.py dibujo.py \
-     filtros.py main.py memoria.py pipeline.py pose.py prompts.py \
-     segmentador.py tipos.py tracker.py yolo_pose.py /app/
+     filtros.py hoi_detr.py main.py memoria.py pipeline.py pose.py prompts.py \
+     risk_action.py segmentador.py tipos.py tracker.py yolo_pose.py /app/
 
 RUN python3 -m grpc_tools.protoc -I proto --python_out=. --grpc_python_out=. \
       proto/kanvis/segmentation/v1/segmentation.proto \
@@ -93,11 +92,10 @@ COPY kanvis /app/kanvis
 COPY kanvis_segmentation /app/kanvis_segmentation
 COPY tools /app/tools
 COPY scripts /app/scripts
-COPY fixtures /app/fixtures
 COPY identifiers.yaml identificadores.yaml /app/
 COPY alarma.py ancla_npy.py cache.py config.py decision.py dibujo.py \
-     filtros.py main.py memoria.py pipeline.py pose.py prompts.py \
-     segmentador.py tipos.py tracker.py yolo_pose.py /app/
+     filtros.py hoi_detr.py main.py memoria.py pipeline.py pose.py prompts.py \
+     risk_action.py segmentador.py tipos.py tracker.py yolo_pose.py /app/
 
 RUN python3 -m grpc_tools.protoc -I proto --python_out=. --grpc_python_out=. \
       proto/kanvis/segmentation/v1/segmentation.proto \

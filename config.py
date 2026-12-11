@@ -78,6 +78,10 @@ class Config:
     hoi_sigue_palma_max: float = 0.40
     hoi_sigue_dy_max: float = -0.05
 
+    # risk_action: misma zona + pose relativa estable durante N frames
+    risk_action_n_frames: int = 4
+    risk_action_max_drift: float = 0.06
+
     def hash(self) -> str:
         carga = json.dumps(asdict(self), sort_keys=True, ensure_ascii=True)
         return hashlib.sha256(carga.encode("utf-8")).hexdigest()[:16]

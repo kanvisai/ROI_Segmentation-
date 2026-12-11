@@ -131,7 +131,30 @@ python main.py \
   --summary
 ```
 
-`--summary` escribe `summary.json` (etiquetas en inglés). `--to-report` escribe `files_processed.txt` (`nombre;alarm_reason`).
+`--summary` escribe `summary.json` (etiquetas en inglés), con `inference_total_s`, `inference_mean_per_frame_s` e `inference_n_frames`. `--to-report` añade cada clip a `files_processed.txt` al terminar (`nombre;alarm_reason`, append) y un relanzamiento salta los que ya estén en el fichero.
+
+### `--with_risk_action [N]`
+
+Entero opcional (default **4** si se pasa el flag sin valor). `hand_risk_action` solo es `"true"` si durante **N** frames la mano permanece en la **misma zona** (bolsillo, cintura, espalda o bolso) y la posición relativa cuerpo/mano no se mueve (deriva ≤ `risk_action_max_drift`, default 0,06 × altura). Si se mueve o cambia de zona, queda `"false"`. Bolsillo exige muñeca más pegada a la cadera (`dist ≤ 0,10·h`, `|dx| ≤ 0,08·h`).
+
+Con el flag activo se fuerza `hidden_on_body` solo si **a la vez**:
+
+1. `hand_risk_action` es `"true"`
+2. hubo objeto en la mano (`had_object` / 1st object HOI-DETR)
+3. ese objeto deja de verse después (`present_at_end=false`)
+4. el motivo actual **no** es `exits_frame` ni `inside_container`
+
+Sin el flag la alarma del pipeline no se toca (p. ej. 49/61 y 340/435 en `objeto_mano_v1`). El puente HOI-DETR está en `hoi_detr.py` ([repo](https://github.com/AhmadDarKhalil/HOI-DETR), arXiv 2606.17384): acepta el JSON del demo (`hand` / `firstobject` / `hf`) si se aporta; si no, usa `had_object` + `present_at_end` del propio pipeline.
+
+```bash
+python main.py \
+  --frames /ruta/al/clip_frames \
+  --salida /ruta/a/la/salida \
+  --dispositivo cuda \
+  --summary \
+  --with_risk_action
+# o: --with_risk_action 5
+```
 
 Desde caché (sin GPU):
 
@@ -154,6 +177,10 @@ Contrato Kanvis: gRPC **50100**, métricas Prometheus **9109**, imagen `kanvis-s
 | `SEGMENTATION_S3_ENDPOINT_URL` | MinIO (`http://…:9000`) |
 | `SEGMENTATION_S3_ACCESS_KEY_ID` / `SEGMENTATION_S3_SECRET_ACCESS_KEY` | Credenciales MinIO |
 | `SEGMENTATION_SAM3_WRIST_MATCH_MAX_PX` | Default `140` |
+| `SEGMENTATION_RISK_ACTION_N_FRAMES` | Frames quietos en la misma zona (default `4`) |
+| `SEGMENTATION_RISK_ACTION_MAX_DRIFT` | Deriva relativa máx. cuerpo/mano (default `0.06`) |
+| `SEGMENTATION_WITH_RISK_ACTION` | Si `true`, aplica el forzado HOI+riesgo (default `true`) |
+| `SEGMENTATION_HOI_DETR_JSON` | Opcional: JSON exportado por el demo de HOI-DETR para el clip |
 | `SEGMENTATION_WORK_DIR` | Scratch (`/tmp/kanvis-segmentation`) |
 
 ### Construir y desplegar

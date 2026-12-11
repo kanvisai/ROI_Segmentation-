@@ -47,6 +47,11 @@ class Settings:
     identifiers_yaml: Path = ROOT / "identifiers.yaml"
     work_dir: Path = Path("/tmp/kanvis-segmentation")
     mediapipe: bool = False
+    # Mismo criterio que CLI --with_risk_action N
+    risk_action_n_frames: int = 4
+    risk_action_max_drift: float = 0.06
+    with_risk_action: bool = True
+    hoi_detr_json: Path | None = None
 
     @property
     def host(self) -> str:
@@ -78,4 +83,8 @@ def load_settings() -> Settings:
         identifiers_yaml=Path(yaml_env) if yaml_env else ROOT / "identifiers.yaml",
         work_dir=Path(work) if work else Path("/tmp/kanvis-segmentation"),
         mediapipe=_bool("SEGMENTATION_MEDIAPIPE", False),
+        risk_action_n_frames=_int("SEGMENTATION_RISK_ACTION_N_FRAMES", 4),
+        risk_action_max_drift=_float("SEGMENTATION_RISK_ACTION_MAX_DRIFT", 0.06),
+        with_risk_action=_bool("SEGMENTATION_WITH_RISK_ACTION", True),
+        hoi_detr_json=Path(hoi_json) if (hoi_json := os.environ.get("SEGMENTATION_HOI_DETR_JSON", "").strip()) else None,
     )

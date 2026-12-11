@@ -302,6 +302,7 @@ def resultado_a_tracking(resultado: dict[str, Any], *, anchored: bool) -> dict[s
         "had_object": bool(resultado.get("hubo_objeto")),
         "present_at_end": bool(resultado.get("sigue_al_final")),
         "reliable": bool(resultado.get("fiable")),
+        "risk_action": resultado.get("risk_action") or {"hand_risk_action": "false"},
         "objects": objects,
         "containers": [],
         "parameters": en.get("parameters") or resultado.get("parametros") or {},
@@ -347,10 +348,13 @@ def run_sam3_on_bundle(
         )
 
     from config import Config
+    from main import aplicar_with_risk_action
     from pipeline import procesar_frames
 
     cfg = Config()
     cfg.ancla_muneca_max_px = float(settings.wrist_match_max_px)
+    cfg.risk_action_n_frames = max(1, int(settings.risk_action_n_frames))
+    cfg.risk_action_max_drift = float(settings.risk_action_max_drift)
     dispositivo = "cuda"
     try:
         import torch
@@ -377,6 +381,13 @@ def run_sam3_on_bundle(
             segmentador=segmentador,
             liberar_al_final=segmentador is None,
         )
+        if settings.with_risk_action:
+            hoi_pred = None
+            if settings.hoi_detr_json is not None:
+                from hoi_detr import cargar_predicciones
+
+                hoi_pred = cargar_predicciones(settings.hoi_detr_json)
+            resultado = aplicar_with_risk_action(resultado, hoi_predicciones=hoi_pred)
     except Exception as exc:
         return SegmentationResult(
             status="error",
