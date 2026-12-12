@@ -2,7 +2,7 @@
 # Pesos YOLO y HF_TOKEN fuera de la imagen.
 #
 #   export HF_TOKEN=hf_...
-#   export YOLO_WEIGHTS=/ruta/a/yolo26n-pose.pt
+#   # opcional: export YOLO_WEIGHTS=pesos/yolo26n-pose.pt
 #   ./scripts/deploy.sh
 
 services:

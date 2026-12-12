@@ -171,7 +171,7 @@ Contrato Kanvis: gRPC **50100**, métricas Prometheus **9109**, imagen `kanvis-s
 | Variable | Uso |
 |---|---|
 | `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` | Checkpoint SAM 3 (Hugging Face) |
-| `YOLO_WEIGHTS` | Ruta en el host a `yolo26n-pose.pt` (montada en `/weights/…`) |
+| `YOLO_WEIGHTS` | Ruta a `yolo26n-pose.pt` (relativa al cwd o absoluta). Si no se define y existe `./pesos/yolo26n-pose.pt`, se usa esa. Se resuelve a absoluta al montar en `/weights/…` |
 | `KANVIS_SEGMENTATION_LISTEN` | Default `0.0.0.0:50100` |
 | `KANVIS_SEGMENTATION_METRICS_PORT` | Default `9109` |
 | `SEGMENTATION_S3_ENDPOINT_URL` | MinIO (`http://…:9000`) |
@@ -185,17 +185,24 @@ Contrato Kanvis: gRPC **50100**, métricas Prometheus **9109**, imagen `kanvis-s
 
 ### Construir y desplegar
 
+Copia los pesos a `pesos/yolo26n-pose.pt` junto al repo (o exporta `YOLO_WEIGHTS` relativa al directorio desde el que lanzas, p. ej. `pesos/yolo26n-pose.pt`).
+
 ```bash
 export HF_TOKEN=hf_...
-export YOLO_WEIGHTS=/ruta/a/yolo26n-pose.pt
+# opcional si ya está en ./pesos/yolo26n-pose.pt:
+# export YOLO_WEIGHTS=pesos/yolo26n-pose.pt
 
 ./scripts/build.sh
 ./scripts/deploy.sh
 ```
 
+`deploy.sh` acepta rutas relativas al cwd; solo las convierte a absolutas al montar el volumen. Si el fichero no existe, falla con un mensaje claro.
+
 Equivalente:
 
 ```bash
+export HF_TOKEN=hf_...
+export YOLO_WEIGHTS="$(pwd)/pesos/yolo26n-pose.pt"
 docker build --target gpu -t kanvis-segmentation:gpu .
 docker compose -f docker-compose.segmentation.yml up -d
 ```
@@ -214,10 +221,10 @@ export POSE_REF="${SOURCE_REF}chunk_001/poses_full.npy"
 TARGET=localhost:50100 DRY_RUN=1 ./scripts/smoke_minio.sh
 
 # Offline: layout Kanvis session/chunk_*/frames (+ poses_full.npy)
-export SESSION_ROOT=/ruta/a/session_001
+export SESSION_ROOT=fixtures/session_001
 DRY_RUN=0 ./scripts/run_local_offline.sh
-# Con la imagen:
-# YOLO_WEIGHTS=/ruta/a/yolo26n-pose.pt USE_DOCKER=1 DRY_RUN=0 ./scripts/run_local_offline.sh
+# Con la imagen (pesos en ./pesos o YOLO_WEIGHTS relativa):
+# USE_DOCKER=1 DRY_RUN=0 ./scripts/run_local_offline.sh
 ```
 
 `fixtures/session_001` es un layout mínimo de ejemplo para el camino offline.
